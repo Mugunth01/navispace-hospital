@@ -9,14 +9,14 @@ import {
 import { UP, cameraPosition, PRESETS, fitBoundsDistance, FOV_Y_DEG } from '../utils/camera.js';
 import { segHitsRect } from '../utils/roam.js';
 import { CABIN_ORIGIN, EYE_HEIGHT, RIDE_MS } from '../utils/guide.js';
-import { shopSignTexture, shopWindowTexture, shopDoorTexture, awningTexture, lightPoolTexture } from './shopfront.js';
-import { signTexture, offerBadgeTexture, huntBadgeTexture, tileTexture, roofLabel, floorText, asphaltTexture } from './textures.js';
+import HospitalRooms, { ROOM_WALL_H } from './HospitalRooms.jsx';
+import Campus from './Campus.jsx';
+import { signTexture, tileTexture, floorText, asphaltTexture } from './textures.js';
 
 // Look: dark navy surroundings, polished light floor, cream store blocks
 // with screen-space labels, green wayfinding signs, realistic lifts and
 // escalators. Hierarchy: route > start/destination > stores > transport >
 // labels > floor.
-const STORE_H = 0.9;
 const MOBILE_TOP_INSET = 0;     // v6: FROM/TO now sits in the header, nothing covers the top of the canvas
 const noRay = () => null;
 const ROUTE_ORDER = 20;         // renderOrder that keeps the route above everything
@@ -505,6 +505,14 @@ function PanLimit({ disabled = false }) {
   return null;
 }
 
+// Calls onReady once the first frames are on screen: anything heavy but not needed to
+// show the map (room names, the grounds, furniture) is mounted after that.
+function AfterFirstFrames({ onReady, frames = 2 }) {
+  const n = useRef(0), done = useRef(false);
+  useFrame(() => { if (!done.current && ++n.current >= frames) { done.current = true; onReady(); } });
+  return null;
+}
+
 // --------------------------------------------------------------------------
 // Floor plate, walkable corridors, low perimeter wall
 // --------------------------------------------------------------------------
@@ -539,6 +547,9 @@ function wallPieces(floor) {
 }
 
 
+const FACADE_H = ROOM_WALL_H;
+const facadeGlass = new THREE.MeshStandardMaterial({ color: '#9fcbe3', transparent: true, opacity: 0.45, roughness: 0.05, metalness: 0.3, depthWrite: false });
+
 function Slab({ floor, pal }) {
   const shape = useMemo(outlineShape, []);
   const walls = useMemo(() => wallPieces(floor), [floor]);
@@ -561,8 +572,10 @@ function Slab({ floor, pal }) {
         const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
         return (
           <group key={i} position={[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0]} rotation={[0, 0, ang]}>
-            <mesh position={[0, 0, H / 2]}><boxGeometry args={[L + 0.28, 0.28, H]} /><meshStandardMaterial color={pal.wall} roughness={0.8} /></mesh>
-            <mesh position={[0, 0, H + 0.02]}><boxGeometry args={[L + 0.3, 0.3, 0.04]} /><meshStandardMaterial color={pal.wallCap} roughness={0.6} /></mesh>
+            {/* Facade: a solid plinth, a glazed band (windows) and a cap at room-wall height. */}
+            <mesh position={[0, 0, H * 0.4 / 2]}><boxGeometry args={[L + 0.28, 0.28, H * 0.4]} /><meshStandardMaterial color={pal.wall} roughness={0.8} /></mesh>
+            <mesh position={[0, 0, (H * 0.4 + FACADE_H) / 2]} material={facadeGlass}><boxGeometry args={[L + 0.2, 0.12, FACADE_H - H * 0.4]} /></mesh>
+            <mesh position={[0, 0, FACADE_H + 0.03]}><boxGeometry args={[L + 0.3, 0.3, 0.06]} /><meshStandardMaterial color={pal.wallCap} roughness={0.6} /></mesh>
           </group>
         );
       })}
@@ -798,262 +811,6 @@ function Gardens({ floor }) {
         </instancedMesh>
       </>}
     </group>
-  );
-}
-
-// --------------------------------------------------------------------------
-// Stores: cream blocks (or category colours, a viewer setting) with a thin
-// storefront band in the category colour, the name painted on the roof, and
-// a clear gap to their neighbours.
-// --------------------------------------------------------------------------
-const shade = (hex, k) => `#${new THREE.Color(hex).multiplyScalar(k).getHexString()}`;
-const mix = (a, b, t) => `#${new THREE.Color(a).lerp(new THREE.Color(b), t).getHexString()}`;
-const BLOCK_GAP = 0.16;   // per side -> ~0.32 units between neighbours
-
-function footprint(d) {
-  return d.poly || [[d.x - d.w / 2, d.y - d.d / 2], [d.x + d.w / 2, d.y - d.d / 2], [d.x + d.w / 2, d.y + d.d / 2], [d.x - d.w / 2, d.y + d.d / 2]];
-}
-// Move every edge of a polygon inward by t (mitred corners).
-export function insetPoly(poly, t) {
-  const pts = poly.filter((p, i) => { const q = poly[(i + 1) % poly.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-4; });
-  const n = pts.length;
-  if (n < 3) return poly;
-  let area = 0;
-  for (let i = 0; i < n; i++) { const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % n]; area += x1 * y2 - x2 * y1; }
-  const sgn = area > 0 ? 1 : -1;
-  const lines = pts.map((a, i) => {
-    const b = pts[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const nx = (-(b[1] - a[1]) / L) * sgn, ny = ((b[0] - a[0]) / L) * sgn;   // inward normal
-    return { a: [a[0] + nx * t, a[1] + ny * t], d: [(b[0] - a[0]) / L, (b[1] - a[1]) / L] };
-  });
-  return pts.map((p, i) => {
-    const l1 = lines[(i - 1 + n) % n], l2 = lines[i];
-    const den = l1.d[0] * l2.d[1] - l1.d[1] * l2.d[0];
-    if (Math.abs(den) < 1e-6) return l2.a;
-    const u = ((l2.a[0] - l1.a[0]) * l2.d[1] - (l2.a[1] - l1.a[1]) * l2.d[0]) / den;
-    const q = [l1.a[0] + l1.d[0] * u, l1.a[1] + l1.d[1] * u];
-    // Guard against spikes on very sharp corners.
-    return Math.hypot(q[0] - p[0], q[1] - p[1]) > t * 4 ? l2.a : q;
-  });
-}
-
-// ---- Shopfront photo uploaded from the store login -------------------------
-const frontTexCache = new Map();
-function useFrontTexture(url) {
-  const [rec, setRec] = useState(() => (url ? frontTexCache.get(url) || null : null));
-  useEffect(() => {
-    if (!url) { setRec(null); return undefined; }
-    const hit = frontTexCache.get(url);
-    if (hit) { setRec(hit); return undefined; }
-    let live = true;
-    const loader = new THREE.TextureLoader(); loader.setCrossOrigin('anonymous');
-    loader.load(url, (tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-      const r = { tex, aspect: (tex.image?.width || 1) / (tex.image?.height || 1) };
-      frontTexCache.set(url, r);
-      if (live) setRec(r);
-    }, undefined, () => {});                        // a broken link just keeps the plain shopfront
-    return () => { live = false; };
-  }, [url]);
-  return rec;
-}
-
-// The photo, "cover"-fitted onto the vertical face of the store block that has the door.
-function FrontImage({ rec, W, H, x, y, theta }) {
-  const geo = useMemo(() => {
-    const g = new THREE.PlaneGeometry(W, H);
-    const ap = W / H, ai = rec.aspect, uv = g.attributes.uv;
-    let rx = 1, ry = 1;
-    if (ai > ap) rx = ap / ai; else ry = ai / ap;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, (1 - rx) / 2 + uv.getX(i) * rx, (1 - ry) / 2 + uv.getY(i) * ry);
-    return g;
-  }, [rec, W, H]);
-  useEffect(() => () => geo.dispose(), [geo]);
-  return (
-    <group position={[x, y, 0]} rotation={[0, 0, theta]}>
-      <mesh position={[0, -0.12, H / 2]} rotation={[Math.PI / 2, 0, 0]} geometry={geo} raycast={() => null}>
-        <meshBasicMaterial map={rec.tex} toneMapped={false} />
-      </mesh>
-    </group>
-  );
-}
-
-function Store({ d, active, selected, onPick, highlight, hasOffer, pal, colourMode, fp = false, clear = false, hunt = null }) {
-  const [hovered, setHovered] = useState(false);
-  const decor = d.decor;
-  // Tiny per-block height offset: when two blocks overlap (e.g. after a resize) their roofs are no longer
-  // exactly coplanar, so the roofs / labels stop flickering (z-fighting).
-  const jitter = useMemo(() => { let h = 0; for (const ch of String(d.id)) h = (h * 31 + ch.charCodeAt(0)) % 997; return (h % 7) * 0.0025; }, [d.id]);
-  const H = (decor ? 0.35 : STORE_H) + jitter;
-  const catColor = d.color || '#9cc7e6';
-  const base = decor ? pal.decor : colourMode === 'category' && d.color && !d.vacant ? d.color : d.anchor ? pal.anchor : pal.store;
-  const top = active ? mix(base, '#e5484d', 0.14) : base;
-  const pts = useMemo(() => {
-    const raw = footprint(d);
-    return insetPoly(raw, Math.min(BLOCK_GAP, Math.min(d.w, d.d) * 0.2));
-  }, [d]);
-  const geo = useMemo(() => {
-    const sh = new THREE.Shape();
-    pts.forEach(([x, y], i) => { const px = x - d.x, py = y - d.y; if (i) sh.lineTo(px, py); else sh.moveTo(px, py); });
-    sh.closePath();
-    const bevel = decor ? 0 : 0.04;
-    return new THREE.ExtrudeGeometry(sh, { depth: H - bevel, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2 });
-  }, [pts, d.x, d.y, H, decor]);
-  const edges = useMemo(() => new THREE.EdgesGeometry(geo, 35), [geo]);
-  const frontRec = useFrontTexture(!decor && !d.vacant && d.door ? d.store?.front_image_url || null : null);
-  const mats = useMemo(() => [
-    new THREE.MeshStandardMaterial({ color: top, roughness: 0.65 }),
-    new THREE.MeshStandardMaterial({ color: shade(base === pal.store || base === pal.anchor ? pal.side : base, base === pal.store || base === pal.anchor ? 1 : 0.8), roughness: 0.8 }),
-  ], [top, base, pal]);
-  useEffect(() => () => { geo.dispose(); edges.dispose(); }, [geo, edges]);
-  useEffect(() => () => mats.forEach((m) => m.dispose()), [mats]);
-  useEffect(() => {
-    // Panda Hunt: suspects glow gold (pulsing, below), checked stores turn red, the found store green.
-    const H = { cand: ['#ffb800', 0.3], picked: ['#e5484d', 0.4], found: ['#2fb35a', 0.45] }[hunt];
-    mats[0].emissive.set(H ? H[0] : selected ? '#2f80ff' : '#ffffff');
-    mats[0].emissiveIntensity = H ? H[1] : selected ? 0.18 : hovered && !decor ? 0.08 : 0;
-  }, [selected, hovered, mats, decor, hunt]);
-  useFrame(({ clock }) => { if (hunt === 'cand') mats[0].emissiveIntensity = (hovered ? 0.42 : 0.22) + Math.sin(clock.elapsedTime * 3.2) * 0.12; });
-  // Name + category on the roof, always there (see roofLabel).
-  const label = useMemo(() => {
-    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-    const w = (Math.max(...xs) - Math.min(...xs)) * 0.94, dd = (Math.max(...ys) - Math.min(...ys)) * 0.94;
-    const cx = (Math.max(...xs) + Math.min(...xs)) / 2 - d.x, cy = (Math.max(...ys) + Math.min(...ys)) / 2 - d.y;
-    return { tex: roofLabel(d.name, decor ? '' : d.subtitle || '', +w.toFixed(2), +dd.toFixed(2)), w, d: dd, cx, cy };
-  }, [pts, d.name, d.subtitle, d.x, d.y, decor]);
-  // Storefront band on the edge nearest the door (category colour).
-  const front = useMemo(() => {
-    if (!d.door || decor) return null;
-    let best = null;
-    pts.forEach((a, i) => {
-      const b = pts[(i + 1) % pts.length];
-      const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dist = Math.hypot(m[0] - d.door[0], m[1] - d.door[1]), L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (L > 0.3 && (!best || dist < best.dist)) best = { dist, m, L, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) };
-    });
-    if (!best) return null;
-    const k = 0.06 / Math.max(0.1, Math.hypot(best.m[0] - d.x, best.m[1] - d.y));
-    return { ...best, m: [best.m[0] - (best.m[0] - d.x) * k, best.m[1] - (best.m[1] - d.y) * k] };
-  }, [pts, d.door, d.x, d.y, decor]);
-  // Uploaded shopfront photo: sits on the same edge as the door, facing outwards.
-  const facade = useMemo(() => {
-    if (!frontRec || !front) return null;
-    const nx0 = -Math.sin(front.ang), ny0 = Math.cos(front.ang);
-    const out = nx0 * (front.m[0] - d.x) + ny0 * (front.m[1] - d.y) >= 0 ? 1 : -1;
-    return { W: front.L + 0.08, H: H + 0.02, x: front.m[0] - d.x, y: front.m[1] - d.y, theta: Math.atan2(nx0 * out, -(ny0 * out)) };
-  }, [frontRec, front, d.x, d.y, H]);
-  // First-person only: a real-looking shopfront on the edge that has the door.
-  const shop = useMemo(() => {
-    if (!fp || !d.door || decor || facade) return null;
-    let best = null;
-    pts.forEach((a, i) => {
-      const b = pts[(i + 1) % pts.length];
-      const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (L < 0.5) return;
-      const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
-      const t = Math.max(0, Math.min(L, (d.door[0] - a[0]) * ux + (d.door[1] - a[1]) * uy));
-      const px = a[0] + ux * t, py = a[1] + uy * t;
-      const dist = Math.hypot(px - d.door[0], py - d.door[1]);
-      if (!best || dist < best.dist) best = { dist, a, ux, uy, L, t };
-    });
-    if (!best) return null;
-    const W = Math.min(best.L * 0.92, 3.2);
-    const t = Math.max(W / 2, Math.min(best.L - W / 2, best.t));
-    const cx = best.a[0] + best.ux * t, cy = best.a[1] + best.uy * t;
-    const ang = Math.atan2(best.uy, best.ux);
-    const s = (d.door[0] - cx) * -best.uy + (d.door[1] - cy) * best.ux >= 0 ? 1 : -1;
-    return { W, x: cx - d.x, y: cy - d.y, rot: ang + (s > 0 ? Math.PI : 0) };
-  }, [fp, d.door, d.x, d.y, pts, decor, facade]);
-  function handleClick(e) { e.stopPropagation(); if (!decor) onPick(d.id); }
-  const noRay = () => null;
-  return (
-    <group position={[d.x, d.y, 0]} onClick={handleClick}
-      onPointerOver={(e) => { e.stopPropagation(); if (!decor) { setHovered(true); document.body.style.cursor = 'pointer'; } }}
-      onPointerOut={(e) => { e.stopPropagation(); setHovered(false); document.body.style.cursor = 'auto'; }}>
-      <mesh castShadow receiveShadow geometry={geo} material={mats} />
-      <lineSegments geometry={edges} raycast={noRay}><lineBasicMaterial color={active ? '#e5484d' : pal.edge} transparent opacity={active ? 1 : 0.7} /></lineSegments>
-      <mesh position={[label.cx, label.cy, H + 0.03]} raycast={noRay} renderOrder={3}>
-        <planeGeometry args={[label.w, label.d]} />
-        <meshBasicMaterial map={label.tex} transparent depthWrite={false} toneMapped={false} polygonOffset polygonOffsetFactor={-4} polygonOffsetUnits={-4} />
-      </mesh>
-      {front && !facade && (
-        <mesh position={[front.m[0] - d.x, front.m[1] - d.y, H * 0.55]} rotation={[0, 0, front.ang]} raycast={noRay}>
-          <boxGeometry args={[front.L * 0.7, 0.05, H * 0.5]} /><meshStandardMaterial color={d.vacant ? '#b9b2a4' : catColor} roughness={0.5} />
-        </mesh>
-      )}
-      {highlight && !decor && <mesh position={[0, 0, 0.03]}><ringGeometry args={[Math.min(1.1, Math.max(d.w, d.d) * 0.38), Math.min(1.25, Math.max(d.w, d.d) * 0.44), 40]} /><meshBasicMaterial color="#ffc53d" /></mesh>}
-      {hasOffer && !decor && !clear && !hunt && <OfferBadge x={d.w * 0.3} y={d.d * 0.28} z={H + 0.5} />}
-      {hunt && !decor && <HuntBadge kind={hunt === 'cand' ? 'q' : hunt === 'picked' ? 'x' : 'panda'} z={H + 0.75} />}
-      {hunt && hunt !== 'picked' && !decor && <mesh position={[0, 0, 0.03]} raycast={noRay}><ringGeometry args={[Math.min(1.1, Math.max(d.w, d.d) * 0.38), Math.min(1.3, Math.max(d.w, d.d) * 0.46), 40]} /><meshBasicMaterial color={hunt === 'found' ? '#2fb35a' : '#ffb800'} /></mesh>}
-      {facade && <FrontImage rec={frontRec} {...facade} />}
-      {shop && <Shopfront d={d} shop={shop} active={active} color={catColor} />}
-      {active && d.door && <Entrance d={d} />}
-    </group>
-  );
-}
-
-// Shopfront seen from the corridor: name signboard, glass door, lit display
-// windows, striped awning and a pool of light on the floor.
-// Local frame: x along the facade, -y points out into the corridor, z up.
-function Shopfront({ d, shop, active, color }) {
-  const noRay = () => null;
-  const vacant = !!d.vacant;
-  const { W } = shop;
-  const doorW = W < 1.3 ? Math.min(0.5, W * 0.7) : 0.5;
-  const winW = Math.max(0, (W - doorW) / 2 - 0.05);
-  const signW = Math.min(W * 0.72, 1.6);
-  const sign = shopSignTexture(d.name || 'Store', color, { active, vacant });
-  const door = shopDoorTexture(vacant);
-  const win = shopWindowTexture(color, d.id || d.name, vacant);
-  const awn = awningTexture(vacant ? '#868c96' : color);
-  const pool = lightPoolTexture();
-  const FACE = 0.07;                                    // just proud of the block face
-  const upright = [Math.PI / 2, 0, 0];
-  const plane = (w, h, z, y, map, extra = {}) => (
-    <mesh position={[extra.x || 0, -y, z]} rotation={upright} raycast={noRay} renderOrder={extra.order || 0}>
-      <planeGeometry args={[w, h]} />
-      <meshBasicMaterial map={map} toneMapped={false} />
-    </mesh>
-  );
-  return (
-    <group position={[shop.x, shop.y, 0]} rotation={[0, 0, shop.rot]}>
-      {plane(signW, signW / 4, 0.69, FACE + 0.012, sign)}
-      <mesh position={[0, -(FACE - 0.005), 0.69]} raycast={noRay}><boxGeometry args={[signW + 0.05, 0.03, signW / 4 + 0.05]} /><meshStandardMaterial color="#20242b" roughness={0.6} /></mesh>
-      {plane(doorW, 0.38, 0.24, FACE, door, { x: 0 })}
-      {winW > 0.15 && plane(winW, 0.38, 0.24, FACE, win, { x: -(doorW / 2 + 0.05 + winW / 2) })}
-      {winW > 0.15 && plane(winW, 0.38, 0.24, FACE, win, { x: doorW / 2 + 0.05 + winW / 2 })}
-      <mesh position={[0, -(FACE + 0.045), 0.455]} rotation={[-0.45, 0, 0]} raycast={noRay}>
-        <boxGeometry args={[W * 0.96, 0.12, 0.012]} /><meshBasicMaterial map={awn} toneMapped={false} />
-      </mesh>
-      <mesh position={[0, -(FACE + 0.35), 0.012]} raycast={noRay}>
-        <planeGeometry args={[W * 1.1, 0.9]} />
-        <meshBasicMaterial map={pool} transparent opacity={vacant ? 0 : 0.55} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-      </mesh>
-      <mesh position={[0, -(FACE + 0.1), 0.014]} raycast={noRay}><planeGeometry args={[doorW + 0.1, 0.16]} /><meshBasicMaterial color="#3a3f48" /></mesh>
-    </group>
-  );
-}
-
-
-function OfferBadge({ x, y, z }) {
-  const map = useMemo(offerBadgeTexture, []);
-  return <sprite position={[x, y, z]} scale={[1.05, 0.46, 1]} renderOrder={16}><spriteMaterial map={map} toneMapped={false} depthTest={false} /></sprite>;
-}
-
-function HuntBadge({ kind, z }) {
-  const map = useMemo(() => huntBadgeTexture(kind), [kind]);
-  const ref = useRef();
-  const big = kind === 'panda' ? 1.9 : 1.35;
-  useFrame(({ clock }) => { if (ref.current && kind !== 'x') ref.current.position.z = z + Math.sin(clock.elapsedTime * 2.6) * 0.12; });
-  return <sprite ref={ref} position={[0, 0, z]} scale={[big, big, 1]} renderOrder={17}><spriteMaterial map={map} toneMapped={false} depthTest={false} /></sprite>;
-}
-
-// Destination entrance: a red threshold bar on the store's door.
-function Entrance({ d }) {
-  const dx = d.door[0] - d.x, dy = d.door[1] - d.y;
-  return (
-    <mesh position={[dx, dy, 0.06]} rotation={[0, 0, Math.atan2(dy, dx)]} renderOrder={ROUTE_ORDER - 1}>
-      <boxGeometry args={[0.16, 1.0, 0.05]} /><meshBasicMaterial color="#e5484d" depthTest={false} />
-    </mesh>
   );
 }
 
@@ -1813,6 +1570,8 @@ const Scene = forwardRef(function Scene({
     return segHitsRect([px, py], [px + Math.cos(h) * 18, py + Math.sin(h) * 18], r, 0.6);
   };                       // street / front view: no props between the eye and the shopfronts
   const pal = PALETTE[theme] || PALETTE.dark;
+  const [late, setLate] = useState(false);
+  const grounds = entrances.some((e) => e.floor === floor);
   useEffect(() => () => { document.body.style.cursor = 'auto'; }, [floor]);
   const dpr = isMobile ? Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2) : [1.5, 2];   // never below 1.5x: sharper edges and text on 1x screens
   const shadowMapSize = isMobile ? 1024 : 2048;
@@ -1841,6 +1600,8 @@ const Scene = forwardRef(function Scene({
         shadow-camera-left={BOUNDS.minX - 2} shadow-camera-right={BOUNDS.maxX + 2} shadow-camera-top={BOUNDS.maxY + 8} shadow-camera-bottom={BOUNDS.minY - 8} />
       <CameraRig cam={cam} viewMode={viewMode} isMobile={isMobile} apiRef={ref} />
       <PanLimit disabled={inCabin} />
+      {!late && <AfterFirstFrames onReady={() => setLate(true)} />}
+      {late && grounds && <Campus floor={floor} />}
 
       <Slab floor={floor} pal={pal} />
       <Walkways floor={floor} stores={storesList} pal={pal} />
@@ -1851,11 +1612,7 @@ const Scene = forwardRef(function Scene({
       {parkingFloor && <LiftLobby />}
       {parkingFloor && parking && <ParkingLayer floor={floor} parking={parking} selectedSlotId={selectedSlotId} savedSlotId={savedSlotId} onPickSlot={onPickSlot} />}
 
-      {storesList.map((d) => (
-        <Store key={d.id} d={d} active={destId === d.id} selected={selectedId === d.id} onPick={onPick} fp={fp} clear={streetClear}
-          highlight={highlightType === 'store'} hasOffer={offerIds?.has(d.storeId)} pal={pal} colourMode={colourMode}
-          hunt={hunt && d.storeId ? (hunt.found === d.storeId ? 'found' : hunt.picked.has(d.storeId) ? 'picked' : hunt.candidates.has(d.storeId) ? 'cand' : null) : null} />
-      ))}
+      <HospitalRooms stores={storesList} destId={destId} selectedId={selectedId} onPick={onPick} theme={theme} late={late} />
       <LiftBanks floor={floor} activeCore={activeCore} highlight={highlightType === 'lift'} onClick={onLift} />
       {escHere && escalators.map((e) => (
         <group key={e.id} visible={!escInTheWay(e)}><Escalator e={e} highlight={highlightType === 'escalator'} active={activeCore === e.id} onClick={(id) => onCore?.('escalator', id)} /></group>
