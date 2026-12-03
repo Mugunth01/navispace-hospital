@@ -16,16 +16,17 @@ function tex(canvas, repeat) {
   return t;
 }
 
-// Store name (up to two lines) + a smaller subtitle (category), painted on
-// the block's roof and auto-fit to it: the name is always there, shrinking
-// first and truncating with an ellipsis only when even the smallest size
-// can't fit.
-export function roofLabel(name, sub, w, d) {
-  const k = `roof|${name}|${sub}|${w}|${d}`;
-  if (cache.has(k)) return cache.get(k);
-  const S = Math.min(100, 1000 / Math.max(w, d)), cw = Math.max(8, Math.round(w * S)), ch = Math.max(8, Math.round(d * S));   // capped so ~60 rooms a floor stay light on phones
-  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
-  const g = c.getContext('2d');
+// Pixel size of a roof label for a w x d block (capped so ~60 rooms a floor stay light on phones).
+export function roofLabelSize(w, d) {
+  const S = Math.min(100, 1000 / Math.max(w, d));
+  return { S, cw: Math.max(8, Math.round(w * S)), ch: Math.max(8, Math.round(d * S)) };
+}
+
+// Room name (up to two lines) + a smaller subtitle (category), auto-fit to a cw x ch box at the
+// context's origin: the name is always there, shrinking first and truncating with an ellipsis only
+// when even the smallest size can't fit.
+// plate: a soft white tag behind the text, for labels that float over a furnished room.
+export function drawRoofLabel(g, name, sub, cw, ch, S, plate = false) {
   g.textAlign = 'center'; g.textBaseline = 'middle';
   const maxW = cw * 0.9, maxH = ch * 0.9;
   const font = (px) => `700 ${px}px ${FONT}`;
@@ -67,6 +68,14 @@ export function roofLabel(name, sub, w, d) {
   const showSub = sub && size * 1.1 * lines.length + size * 0.75 <= maxH;
   const total = size * 1.1 * lines.length + (showSub ? size * 0.8 : 0);
   let y = ch / 2 - total / 2 + size * 0.55;
+  if (plate) {
+    // A soft white tag behind the text, so it reads over the furniture in the room.
+    const tw = Math.min(cw, Math.max(...lines.map((x) => g.measureText(x).width)) + size * 0.7), th = Math.min(ch, total + size * 0.45);
+    const x0 = (cw - tw) / 2, y0 = (ch - th) / 2, r = Math.min(size * 0.35, th / 2);
+    g.fillStyle = 'rgba(255,255,255,.86)';
+    g.beginPath(); g.moveTo(x0 + r, y0); g.arcTo(x0 + tw, y0, x0 + tw, y0 + th, r); g.arcTo(x0 + tw, y0 + th, x0, y0 + th, r);
+    g.arcTo(x0, y0 + th, x0, y0, r); g.arcTo(x0, y0, x0 + tw, y0, r); g.closePath(); g.fill();
+  }
   g.fillStyle = '#231f1a';
   for (const x of lines) { g.fillText(x, cw / 2, y); y += size * 1.1; }
   if (showSub) {
@@ -76,9 +85,39 @@ export function roofLabel(name, sub, w, d) {
     while (t.length > 1 && g.measureText(t).width > maxW) t = `${t.slice(0, -2)}…`;
     g.fillText(t, cw / 2, y - size * 0.12);
   }
-  const t = tex(c);
-  cache.set(k, t);
-  return t;
+}
+
+// A floor's room labels packed into one canvas (shelf packing): one texture and one draw call for all
+// the names. A big floor shrinks every label alike to fit 2048 x 4096 (about half the texture memory of
+// one canvas per room). items: [{ name, sub, w, d }] -> { texture, rects: [{ u0, v0, u1, v1 } | null] }.
+export function labelAtlas(items) {
+  const W = 2048, HMAX = 4096, PAD = 2;
+  const sized = items.map((it) => ({ ...it, ...roofLabelSize(it.w, it.d) }));
+  const area = sized.reduce((n, s) => n + (s.cw + PAD) * (s.ch + PAD), 0);
+  const fit = Math.min(1, Math.sqrt((W * HMAX * 0.8) / Math.max(1, area)));
+  let x = 0, y = 0, shelf = 0;
+  for (const s of [...sized].sort((a, b) => b.ch - a.ch)) {      // tallest first
+    const k = Math.min(fit, (W - PAD * 2) / s.cw);
+    s.pw = Math.round(s.cw * k); s.ph = Math.round(s.ch * k); s.pS = s.S * k;
+    if (x + s.pw + PAD > W) { x = 0; y += shelf + PAD; shelf = 0; }
+    s.px = x; s.py = y; x += s.pw + PAD; shelf = Math.max(shelf, s.ph);
+  }
+  const H = Math.min(HMAX, 2 ** Math.ceil(Math.log2(Math.max(64, y + shelf))));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  for (const s of sized) {
+    if (s.py + s.ph > H) continue;            // overflow: left unlabelled rather than breaking the floor
+    g.save(); g.translate(s.px, s.py);
+    g.beginPath(); g.rect(0, 0, s.pw, s.ph); g.clip();
+    drawRoofLabel(g, s.name, s.sub, s.pw, s.ph, s.pS, true);
+    g.restore();
+  }
+  const texture = tex(c);
+  texture.anisotropy = 4;
+  return {
+    texture,
+    rects: sized.map((s) => (s.py + s.ph > H ? null : { u0: s.px / W, u1: (s.px + s.pw) / W, v0: 1 - (s.py + s.ph) / H, v1: 1 - s.py / H })),
+  };
 }
 
 // Painted floor text (parking bay numbers, zone names, "LIFT LOBBY").
@@ -187,51 +226,6 @@ export function tileTexture(base, grout, repeat = [17, 13]) {
   g.strokeStyle = grout; g.lineWidth = 2;
   g.strokeRect(1, 1, S - 2, S - 2);
   const t = tex(c, repeat);
-  cache.set(k, t);
-  return t;
-}
-
-// Small orange "% OFFER" badge shown on stores that have live offers.
-export function offerBadgeTexture() {
-  const k = 'offer-badge';
-  if (cache.has(k)) return cache.get(k);
-  const W = 256, H = 112, c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#ffffff'; roundRect(g, 2, 2, W - 4, H - 4, 50); g.fill();
-  g.fillStyle = '#ff7a00'; roundRect(g, 10, 10, W - 20, H - 20, 44); g.fill();
-  g.fillStyle = '#fff'; g.font = `800 58px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('% OFFER', W / 2, H / 2 + 3);
-  const t = tex(c);
-  cache.set(k, t);
-  return t;
-}
-
-// Panda Hunt markers above a store: 'q' a suspect (gold ?), 'x' checked — not here (red ✕), 'panda' found it.
-export function huntBadgeTexture(kind) {
-  const k = `hunt|${kind}`;
-  if (cache.has(k)) return cache.get(k);
-  const S = 160, c = document.createElement('canvas'); c.width = S; c.height = S;
-  const g = c.getContext('2d'), m = S / 2;
-  const disc = (r, col) => { g.beginPath(); g.arc(m, m, r, 0, Math.PI * 2); g.fillStyle = col; g.fill(); };
-  disc(m - 2, '#ffffff');
-  disc(m - 10, kind === 'x' ? '#e5484d' : kind === 'panda' ? '#2fb35a' : '#ffb800');
-  g.lineWidth = 6; g.strokeStyle = '#1b1b1b'; g.beginPath(); g.arc(m, m, m - 10, 0, Math.PI * 2); g.stroke();
-  if (kind === 'panda') {
-    const dot = (x, y, r, col) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = col; g.fill(); };
-    dot(m - 30, m - 30, 17, '#1b1b1b'); dot(m + 30, m - 30, 17, '#1b1b1b');             // ears
-    dot(m, m + 6, 46, '#ffffff'); g.lineWidth = 4; g.stroke();                            // face
-    g.fillStyle = '#1b1b1b';
-    g.beginPath(); g.ellipse(m - 18, m, 11, 15, -0.5, 0, Math.PI * 2); g.fill();         // eye patches
-    g.beginPath(); g.ellipse(m + 18, m, 11, 15, 0.5, 0, Math.PI * 2); g.fill();
-    dot(m - 17, m - 2, 4, '#ffffff'); dot(m + 17, m - 2, 4, '#ffffff');
-    dot(m, m + 20, 7, '#1b1b1b');                                                         // nose
-    g.beginPath(); g.arc(m, m + 24, 12, 0.2 * Math.PI, 0.8 * Math.PI); g.lineWidth = 4; g.strokeStyle = '#1b1b1b'; g.stroke();
-  } else {
-    g.fillStyle = '#ffffff'; g.font = `900 ${kind === 'x' ? 88 : 104}px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.lineWidth = 8; g.strokeStyle = '#1b1b1b'; const t = kind === 'x' ? '✕' : '?';
-    g.strokeText(t, m, m + 6); g.fillText(t, m, m + 6);
-  }
-  const t = tex(c);
   cache.set(k, t);
   return t;
 }

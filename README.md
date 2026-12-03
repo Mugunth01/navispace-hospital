@@ -57,6 +57,18 @@ Open `/admin/`, "First time? Create your account" with the admin email, confirm 
   name or speciality and "Directions" goes to their room. A room with doctors can't be deleted until they move.
 - Visitors see changes the next time they open the map.
 
+## v6: 3D rooms, hospital grounds, furniture
+- **Real rooms** (`src/three/HospitalRooms.jsx`): department-tinted floor, low white walls, a glass front with an open
+  doorway and a coloured lintel on the corridor side, and the name on a white tag at wall height. A whole floor is
+  merged into ~4 draw calls (was ~3 per room) and the names share one 2048 x 4096 atlas texture.
+- **Grounds** on floors with an entrance (`src/three/Campus.jsx`): paved apron, ring road, zebra crossings, main gate,
+  car park with parked cars, ambulance bay at an entrance named "Emergency", lawns, trees, boundary wall. Generated
+  from the building outline and the entrances, so it works for any hospital without extra data.
+- **Furniture** picked from the room name: counters, pharmacy shelves, waiting chairs, food-court tables, beds,
+  scanners, lab benches, consulting desks. One instanced mesh per floor.
+- The building edge is a facade (plinth, glazed band, cap) at room-wall height.
+- Grounds and furniture are added after the first frames, so the map and room names appear first.
+
 ## Why it is lighter than the earlier hospital demo
 - The NaviSpace engine draws each room as one extruded block (no per-room furniture), repeated props are instanced.
 - Room-name textures are capped at 100 px per map unit (the mall used up to 256): about 6× less texture memory.
